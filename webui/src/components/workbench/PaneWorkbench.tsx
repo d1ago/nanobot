@@ -121,13 +121,13 @@ function trackPointer<Gesture extends { pointerId: number }>(
   ref: MutableRefObject<Gesture | null>,
   cursor: "grabbing" | "col-resize" | "row-resize",
   move: (gesture: Gesture, event: PointerEvent) => void,
-  end: (gesture: Gesture) => void,
+  end: (gesture: Gesture, release?: PointerEvent) => void,
 ) {
-  function finish() {
+  function finish(release?: PointerEvent) {
     const gesture = ref.current;
     if (!gesture) return;
     ref.current = null;
-    end(gesture);
+    end(gesture, release);
   }
   function onMove(event: PointerEvent) {
     const gesture = ref.current;
@@ -136,7 +136,13 @@ function trackPointer<Gesture extends { pointerId: number }>(
     else move(gesture, event);
   }
   function onEnd(event: PointerEvent) {
-    if (ref.current?.pointerId === event.pointerId) finish();
+    if (ref.current?.pointerId === event.pointerId) finish(event.type === "pointerup" ? event : undefined);
+  }
+  function cancel() {
+    finish();
+  }
+  function onKeyDown(event: globalThis.KeyboardEvent) {
+    if (event.key === "Escape") cancel();
   }
 
   const { style } = document.documentElement;
@@ -147,15 +153,33 @@ function trackPointer<Gesture extends { pointerId: number }>(
   window.addEventListener("pointermove", onMove, { passive: false });
   window.addEventListener("pointerup", onEnd);
   window.addEventListener("pointercancel", onEnd);
-  window.addEventListener("blur", finish);
+  window.addEventListener("blur", cancel);
+  window.addEventListener("resize", cancel);
+  window.addEventListener("keydown", onKeyDown);
   return () => {
     style.cursor = previousCursor;
     if (cursor !== "grabbing") style.userSelect = previousUserSelect;
     window.removeEventListener("pointermove", onMove);
     window.removeEventListener("pointerup", onEnd);
     window.removeEventListener("pointercancel", onEnd);
-    window.removeEventListener("blur", finish);
+    window.removeEventListener("blur", cancel);
+    window.removeEventListener("resize", cancel);
+    window.removeEventListener("keydown", onKeyDown);
   };
+}
+
+type DropZone = "left" | "right" | "top" | "bottom" | "center";
+
+function paneDropZone(rect: DOMRect, event: PointerEvent): DropZone | null {
+  if (!rect.width || !rect.height) return null;
+  const x = (event.clientX - rect.left) / rect.width;
+  const y = (event.clientY - rect.top) / rect.height;
+  const distance = Math.min(x, 1 - x, y, 1 - y);
+  if (distance < 0) return null;
+  if (distance > 0.29) return "center";
+  if (distance === y) return "top";
+  if (distance === 1 - y) return "bottom";
+  return distance === x ? "left" : "right";
 }
 
 interface PaneMeasurements {
@@ -376,8 +400,10 @@ export function PaneWorkbench({
     startX: number;
     startY: number;
     slotRects: DOMRect[];
+    target?: { key: string; rect: DOMRect };
     started: boolean;
   } | null>(null);
+  const [dropZone, setDropZone] = useState<DropZone | null>(null);
   const [draggingPaneKey, setDraggingPaneKey] = useState<string | null>(null);
   const orderedPanes = useMemo(() => {
     const byKey = new Map(panes.map((pane) => [pane.key, pane]));
@@ -394,7 +420,7 @@ export function PaneWorkbench({
   const paneOrder = displayedPanes.map((pane) => pane.key).join("\u0000");
 
   useEffect(() => {
-    if (dragGestureRef.current) return;
+    if (dragGestureRef.current && !dragGestureRef.current.target) return;
     previewPaneKeysRef.current = sourcePaneOrder;
     setPreviewPaneKeys(sourcePaneOrder);
   }, [sourcePaneOrder]);
@@ -478,13 +504,18 @@ export function PaneWorkbench({
   }, [captureLayout, onPaneOrderChange]);
 
   function handleMovePointerDown(paneKey: string, event: ReactPointerEvent<HTMLButtonElement>) {
-    if (event.button !== 0) return;
+    if (event.button !== 0 || dragGestureRef.current) return;
     const paneRects = measurePanes().byKey;
+    // Removing one of two panes leaves the whole grid to split. Larger
+    // preset layouts keep their existing live slot reordering.
+    const targetKey = panes.length === 2 ? panes.find(pane => pane.key !== paneKey)?.key : undefined;
+    const rect = targetKey && paneRects.get(targetKey);
     dragGestureRef.current = {
       pointerId: event.pointerId,
       paneKey,
       startX: event.clientX,
       startY: event.clientY,
+      target: targetKey && rect ? { key: targetKey, rect } : undefined,
       slotRects: previewPaneKeysRef.current
         .map((key) => paneRects.get(key))
         .filter((rect): rect is DOMRect => rect !== undefined),
@@ -502,12 +533,37 @@ export function PaneWorkbench({
         gesture.started = true;
       }
       event.preventDefault();
+      if (gesture.target) {
+        setDropZone(paneDropZone(gesture.target.rect, event));
+        return;
+      }
       const slot = gesture.slotRects.findIndex(rect =>
         x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom);
       const targetKey = previewPaneKeysRef.current[slot];
       if (targetKey) applyPaneOrder(gesture.paneKey, targetKey);
-    }, () => setDraggingPaneKey(null));
-  }, [draggingPaneKey, applyPaneOrder]);
+    }, (gesture, release) => {
+      setDraggingPaneKey(null);
+      setDropZone(null);
+      if (!release || !gesture.started || !gesture.target) return;
+      const zone = paneDropZone(gesture.target.rect, release);
+      if (!zone) return;
+      if (zone !== "center") {
+        const nextLayout = zone === "left" || zone === "right" ? "columns" : "rows";
+        if (layout !== nextLayout) onLayoutChange(nextLayout);
+        else onSplitRatiosChange([0.5]);
+        const first = zone === "left" || zone === "top";
+        if (first === (previewPaneKeysRef.current[0] === gesture.paneKey)) return;
+      }
+      applyPaneOrder(gesture.paneKey, gesture.target.key);
+    });
+  }, [draggingPaneKey, applyPaneOrder, layout, onLayoutChange, onSplitRatiosChange]);
+
+  useEffect(() => {
+    if (!dragGestureRef.current?.target) return;
+    dragGestureRef.current = null;
+    setDraggingPaneKey(null);
+    setDropZone(null);
+  }, [paneOrder, layout]);
 
   function handleMoveKeyDown(paneKey: string, event: KeyboardEvent<HTMLButtonElement>) {
     if (!MOVE_KEYS.includes(event.key)) return;
@@ -766,6 +822,7 @@ export function PaneWorkbench({
               chrome && multiplePanes && "gap-px",
             )}
             style={layoutGeometry.gridStyle}
+            data-drop-edge={dropZone && dropZone !== "center" ? dropZone : undefined}
           >
             {displayedPanes.map((pane, index) => {
               const active = pane.key === activePaneKey;
@@ -781,6 +838,7 @@ export function PaneWorkbench({
                   data-theme-surface
                   data-active={active ? "true" : "false"}
                   data-dragging={draggingPaneKey === pane.key ? "true" : undefined}
+                  data-drop-target={dropZone === "center" && draggingPaneKey !== pane.key ? "true" : undefined}
                   data-testid={`workbench-pane-${pane.key}`}
                   onPointerDownCapture={(event) => activatePane(pane.key, event.target)}
                   onFocusCapture={(event) => activatePane(pane.key, event.target)}

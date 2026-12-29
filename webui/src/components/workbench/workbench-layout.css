@@ -120,6 +120,48 @@
     transform-origin: top left;
   }
 
+  .workbench-body [data-drop-edge]::after,
+  .workbench-pane[data-drop-target]::after {
+    --drop-color: var(--inline-reference-highlight);
+    --wash: color-mix(in srgb, var(--drop-color) 5%, transparent);
+    --rim: color-mix(in srgb, var(--drop-color) 16%, transparent);
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: 40;
+    pointer-events: none;
+    background: var(--wash);
+    border: 0 solid var(--drop-color);
+  }
+
+  .workbench-body [data-drop-edge]::after {
+    background: linear-gradient(var(--flow), var(--rim), var(--wash) min(88px, 55%));
+  }
+
+  .workbench-body [data-drop-edge="left"]::after {
+    --flow: to left;
+    right: 50%;
+    border-right-width: 2px;
+  }
+
+  .workbench-body [data-drop-edge="right"]::after {
+    --flow: to right;
+    left: 50%;
+    border-left-width: 2px;
+  }
+
+  .workbench-body [data-drop-edge="top"]::after {
+    --flow: to top;
+    bottom: 50%;
+    border-bottom-width: 2px;
+  }
+
+  .workbench-body [data-drop-edge="bottom"]::after {
+    --flow: to bottom;
+    top: 50%;
+    border-top-width: 2px;
+  }
+
   .workbench-pane[data-dragging="true"] {
     z-index: 10;
     box-shadow:
